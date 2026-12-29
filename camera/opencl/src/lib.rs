@@ -2612,6 +2612,37 @@ pub unsafe extern "C" fn clGetKernelInfo(
     CL_SUCCESS
 }
 
+// Android 17 libEGL.so removed eglGetNativeClientBufferANDROID from .dynsym
+// (it is only exposed via eglGetProcAddress). Stock libalhLDC.so links both
+// libOpenCL.so and libEGL.so and references eglGetNativeClientBufferANDROID
+// directly; forward it to the real EGL extension entrypoint.
+#[no_mangle]
+pub unsafe extern "C" fn eglGetNativeClientBufferANDROID(buffer: *const c_void) -> *mut c_void {
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    }
+    type EglGetProcAddressFn = unsafe extern "C" fn(*const std::ffi::c_char) -> *mut c_void;
+    type EglGetNativeClientBufferFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+
+    // On Bionic LP64 (arm64), RTLD_DEFAULT is NULL.
+    // SAFETY: Standard POSIX dlsym lookup on already-loaded libEGL.so.
+    let get_proc = unsafe { dlsym(ptr::null_mut(), c"eglGetProcAddress".as_ptr()) };
+    if get_proc.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: eglGetProcAddress matches EglGetProcAddressFn ABI.
+    let get_proc: EglGetProcAddressFn = unsafe { std::mem::transmute(get_proc) };
+    // SAFETY: Null-terminated ASCII extension name passed to eglGetProcAddress.
+    let func = unsafe { get_proc(c"eglGetNativeClientBufferANDROID".as_ptr()) };
+    if func.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: Returned pointer matches EglGetNativeClientBufferFn ABI.
+    let func: EglGetNativeClientBufferFn = unsafe { std::mem::transmute(func) };
+    // SAFETY: Forwarding caller's AHardwareBuffer pointer to EGL.
+    unsafe { func(buffer) }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn clRetainDevice(_device: *mut _cl_device_id) -> cl_int {
     CL_SUCCESS
