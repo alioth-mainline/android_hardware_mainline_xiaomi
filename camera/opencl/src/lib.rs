@@ -2590,6 +2590,29 @@ pub unsafe extern "C" fn clGetContextInfo(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn clGetKernelInfo(
+    _kernel: *mut _cl_kernel,
+    _param_name: cl_uint,
+    param_value_size: usize,
+    param_value: *mut c_void,
+    param_value_size_ret: *mut usize,
+) -> cl_int {
+    if !param_value.is_null() && param_value_size > 0 {
+        // SAFETY: Caller guarantees param_value is writable for param_value_size bytes.
+        unsafe {
+            ptr::write_bytes(param_value.cast::<u8>(), 0, param_value_size);
+        }
+    }
+    if !param_value_size_ret.is_null() {
+        // SAFETY: Caller provided a valid output pointer.
+        unsafe {
+            *param_value_size_ret = std::mem::size_of::<usize>();
+        }
+    }
+    CL_SUCCESS
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn clRetainDevice(_device: *mut _cl_device_id) -> cl_int {
     CL_SUCCESS
 }
