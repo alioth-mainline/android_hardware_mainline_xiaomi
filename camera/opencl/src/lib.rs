@@ -1610,6 +1610,30 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn clCreateProgramWithIL(
+    _ctx: *mut _cl_context,
+    il: *const c_void,
+    length: usize,
+    err: *mut cl_int,
+) -> *mut _cl_program {
+    let mut source = Vec::new();
+    if !il.is_null() && length > 0 {
+        // SAFETY: Caller guarantees `il` points to `length` readable bytes.
+        source.extend_from_slice(unsafe { std::slice::from_raw_parts(il.cast::<u8>(), length) });
+    }
+    if !err.is_null() {
+        // SAFETY: Caller provided a valid err pointer.
+        unsafe {
+            *err = CL_SUCCESS;
+        }
+    }
+    Box::into_raw(Box::new(_cl_program {
+        refs: AtomicI32::new(1),
+        source,
+    }))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn clBuildProgram(
     _program: *mut _cl_program,
     _num_devices: cl_uint,
@@ -2154,6 +2178,60 @@ pub unsafe extern "C" fn clEnqueueCopyBuffer(
     // SAFETY: Bounds checked against s.size and d.size.
     unsafe {
         ptr::copy(s.base.add(src_offset), d.base.add(dst_offset), size);
+    }
+    set_event(event);
+    CL_SUCCESS
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn clEnqueueCopyImage(
+    _q: *mut _cl_command_queue,
+    src_image: *mut _cl_mem,
+    dst_image: *mut _cl_mem,
+    src_origin: *const usize,
+    dst_origin: *const usize,
+    region: *const usize,
+    _num_wait: cl_uint,
+    _wait_list: *const *mut _cl_event,
+    event: *mut *mut _cl_event,
+) -> cl_int {
+    if src_image.is_null() || dst_image.is_null() {
+        return CL_INVALID_MEM_OBJECT;
+    }
+    if src_origin.is_null() || dst_origin.is_null() || region.is_null() {
+        return CL_INVALID_VALUE;
+    }
+    // SAFETY: Caller guarantees valid cl_mem handles and 3-element origin/region arrays.
+    let (s, d, sx, sy, dx, dy, rw, rh) = unsafe {
+        (
+            &*src_image,
+            &*dst_image,
+            *src_origin,
+            *src_origin.add(1),
+            *dst_origin,
+            *dst_origin.add(1),
+            *region,
+            *region.add(1),
+        )
+    };
+    if s.base.is_null() || d.base.is_null() {
+        return CL_INVALID_MEM_OBJECT;
+    }
+    let s_bpp = (s.channels * s.channel_bytes).max(1);
+    let d_bpp = (d.channels * d.channel_bytes).max(1);
+    let s_pitch = if s.row_pitch > 0 { s.row_pitch } else { s.width * s_bpp };
+    let d_pitch = if d.row_pitch > 0 { d.row_pitch } else { d.width * d_bpp };
+    let row_bytes = rw.saturating_mul(s_bpp.min(d_bpp));
+    for y in 0..rh {
+        let s_off = (sy + y).saturating_mul(s_pitch).saturating_add(sx.saturating_mul(s_bpp));
+        let d_off = (dy + y).saturating_mul(d_pitch).saturating_add(dx.saturating_mul(d_bpp));
+        if s_off.saturating_add(row_bytes) > s.size || d_off.saturating_add(row_bytes) > d.size {
+            return CL_INVALID_VALUE;
+        }
+        // SAFETY: Bounds checked against s.size and d.size.
+        unsafe {
+            ptr::copy(s.base.add(s_off), d.base.add(d_off), row_bytes);
+        }
     }
     set_event(event);
     CL_SUCCESS
