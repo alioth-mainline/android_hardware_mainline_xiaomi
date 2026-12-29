@@ -2612,17 +2612,15 @@ pub unsafe extern "C" fn clGetKernelInfo(
     CL_SUCCESS
 }
 
-// Android 17 libEGL.so removed eglGetNativeClientBufferANDROID from .dynsym
-// (it is only exposed via eglGetProcAddress). Stock libalhLDC.so links both
-// libOpenCL.so and libEGL.so and references eglGetNativeClientBufferANDROID
-// directly; forward it to the real EGL extension entrypoint.
-#[no_mangle]
-pub unsafe extern "C" fn eglGetNativeClientBufferANDROID(buffer: *const c_void) -> *mut c_void {
+// Android 17 libEGL.so / libGLESv2.so in sphal do not expose legacy EGL/GLES
+// extension entrypoints directly (they must be queried via eglGetProcAddress).
+// Stock MiuiCamera algo libraries (libalhLDC.so, etc.) link libOpenCL.so and
+// reference these symbols directly; forward them to the real EGL entrypoints.
+unsafe fn resolve_egl_proc(name: &std::ffi::CStr) -> *mut c_void {
     extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
     }
     type EglGetProcAddressFn = unsafe extern "C" fn(*const std::ffi::c_char) -> *mut c_void;
-    type EglGetNativeClientBufferFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
 
     // On Bionic LP64 (arm64), RTLD_DEFAULT is NULL.
     // SAFETY: Standard POSIX dlsym lookup on already-loaded libEGL.so.
@@ -2633,14 +2631,70 @@ pub unsafe extern "C" fn eglGetNativeClientBufferANDROID(buffer: *const c_void) 
     // SAFETY: eglGetProcAddress matches EglGetProcAddressFn ABI.
     let get_proc: EglGetProcAddressFn = unsafe { std::mem::transmute(get_proc) };
     // SAFETY: Null-terminated ASCII extension name passed to eglGetProcAddress.
-    let func = unsafe { get_proc(c"eglGetNativeClientBufferANDROID".as_ptr()) };
+    unsafe { get_proc(name.as_ptr()) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglGetNativeClientBufferANDROID(buffer: *const c_void) -> *mut c_void {
+    type FnTy = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+    // SAFETY: Resolves extension entrypoint via eglGetProcAddress.
+    let func = unsafe { resolve_egl_proc(c"eglGetNativeClientBufferANDROID") };
     if func.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: Returned pointer matches EglGetNativeClientBufferFn ABI.
-    let func: EglGetNativeClientBufferFn = unsafe { std::mem::transmute(func) };
-    // SAFETY: Forwarding caller's AHardwareBuffer pointer to EGL.
+    // SAFETY: Returned pointer matches FnTy ABI; forwarding caller arguments.
+    let func: FnTy = unsafe { std::mem::transmute(func) };
+    // SAFETY: Caller provides a valid AHardwareBuffer pointer.
     unsafe { func(buffer) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglCreateImageKHR(
+    dpy: *mut c_void,
+    ctx: *mut c_void,
+    target: u32,
+    buffer: *mut c_void,
+    attrib_list: *const i32,
+) -> *mut c_void {
+    type FnTy =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void, *const i32) -> *mut c_void;
+    // SAFETY: Resolves extension entrypoint via eglGetProcAddress.
+    let func = unsafe { resolve_egl_proc(c"eglCreateImageKHR") };
+    if func.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: Returned pointer matches FnTy ABI.
+    let func: FnTy = unsafe { std::mem::transmute(func) };
+    // SAFETY: Forwarding caller's EGL arguments to real eglCreateImageKHR.
+    unsafe { func(dpy, ctx, target, buffer, attrib_list) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglDestroyImageKHR(dpy: *mut c_void, image: *mut c_void) -> u32 {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+    // SAFETY: Resolves extension entrypoint via eglGetProcAddress.
+    let func = unsafe { resolve_egl_proc(c"eglDestroyImageKHR") };
+    if func.is_null() {
+        return 0;
+    }
+    // SAFETY: Returned pointer matches FnTy ABI.
+    let func: FnTy = unsafe { std::mem::transmute(func) };
+    // SAFETY: Forwarding caller's EGL arguments to real eglDestroyImageKHR.
+    unsafe { func(dpy, image) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn glEGLImageTargetTexture2DOES(target: u32, image: *mut c_void) {
+    type FnTy = unsafe extern "C" fn(u32, *mut c_void);
+    // SAFETY: Resolves extension entrypoint via eglGetProcAddress.
+    let func = unsafe { resolve_egl_proc(c"glEGLImageTargetTexture2DOES") };
+    if func.is_null() {
+        return;
+    }
+    // SAFETY: Returned pointer matches FnTy ABI.
+    let func: FnTy = unsafe { std::mem::transmute(func) };
+    // SAFETY: Forwarding caller's GL arguments to real glEGLImageTargetTexture2DOES.
+    unsafe { func(target, image) }
 }
 
 #[no_mangle]
