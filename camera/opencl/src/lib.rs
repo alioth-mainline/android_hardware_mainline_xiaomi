@@ -1429,8 +1429,20 @@ pub unsafe extern "C" fn clGetDeviceInfo(
         CL_DEVICE_GLOBAL_MEM_SIZE | CL_DEVICE_MAX_MEM_ALLOC_SIZE => {
             return_val(1u64 << 30, value_size, value, size_ret)
         }
-        CL_DEVICE_PAGE_SIZE_QCOM => return_val(4096usize, value_size, value, size_ret),
-        CL_DEVICE_EXT_MEM_PADDING_IN_BYTES_QCOM => return_val(0usize, value_size, value, size_ret),
+        CL_DEVICE_PAGE_SIZE_QCOM => {
+            if value_size == 4 {
+                return_val(4096u32, value_size, value, size_ret)
+            } else {
+                return_val(4096usize, value_size, value, size_ret)
+            }
+        }
+        CL_DEVICE_EXT_MEM_PADDING_IN_BYTES_QCOM => {
+            if value_size == 4 {
+                return_val(0u32, value_size, value, size_ret)
+            } else {
+                return_val(0usize, value_size, value, size_ret)
+            }
+        }
         CL_DEVICE_SVM_CAPABILITIES => return_val(
             CL_DEVICE_SVM_COARSE_GRAIN_BUFFER | CL_DEVICE_SVM_FINE_GRAIN_BUFFER,
             value_size,
