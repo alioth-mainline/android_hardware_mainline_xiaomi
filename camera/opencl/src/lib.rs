@@ -284,6 +284,7 @@ pub struct _cl_program {
     pub(crate) is_binary: bool,
     pub(crate) build_options: String,
     pub(crate) vk_program: *mut c_void,
+    pub(crate) vk_built: bool,
 }
 
 pub struct KernelArg {
@@ -1637,6 +1638,7 @@ pub unsafe extern "C" fn clCreateProgramWithSource(
         is_binary: false,
         build_options: String::new(),
         vk_program: ptr::null_mut(),
+        vk_built: false,
     }))
 }
 
@@ -1679,6 +1681,7 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
                     is_binary: true,
                     build_options: String::new(),
                     vk_program: vk_prog,
+                    vk_built: true,
                 }));
             }
             Err(e) => {
@@ -1717,6 +1720,7 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
         is_binary: true,
         build_options: String::new(),
         vk_program: ptr::null_mut(),
+        vk_built: false,
     }))
 }
 
@@ -1745,6 +1749,7 @@ pub unsafe extern "C" fn clCreateProgramWithIL(
         is_binary: false,
         build_options: String::new(),
         vk_program: ptr::null_mut(),
+        vk_built: false,
     }))
 }
 

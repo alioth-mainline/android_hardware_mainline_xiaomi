@@ -429,6 +429,13 @@ unsafe fn init_backend() -> Option<ClvkBackend> {
     Some(backend)
 }
 
+fn sanitize_build_options(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|tok| !tok.starts_with("-qcom") && !tok.starts_with("-cl-qcom"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl ClvkBackend {
     pub unsafe fn get_device_info(
         &self,
@@ -438,6 +445,53 @@ impl ClvkBackend {
         size_ret: *mut usize,
     ) -> cl_int {
         unsafe { (self.get_device_info)(self.device, param, value_size, value, size_ret) }
+    }
+
+    unsafe fn build_vk_program(&self, vk_prog: *mut c_void, raw_options: &str) -> cl_int {
+        let clean_opts = sanitize_build_options(raw_options);
+        let opts_c = CString::new(clean_opts.as_str()).ok();
+        let opts_ptr = opts_c.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let rc = unsafe {
+            (self.build_program)(vk_prog, 1, &self.device, opts_ptr, None, ptr::null_mut())
+        };
+        if rc != CL_SUCCESS {
+            let mut log_len: usize = 0;
+            unsafe {
+                (self.get_program_build_info)(
+                    vk_prog,
+                    self.device,
+                    CL_PROGRAM_BUILD_LOG,
+                    0,
+                    ptr::null_mut(),
+                    &mut log_len,
+                );
+            }
+            if log_len > 1 {
+                let capped = log_len.min(16384);
+                let mut log_buf = vec![0u8; capped];
+                unsafe {
+                    (self.get_program_build_info)(
+                        vk_prog,
+                        self.device,
+                        CL_PROGRAM_BUILD_LOG,
+                        capped,
+                        log_buf.as_mut_ptr().cast::<c_void>(),
+                        ptr::null_mut(),
+                    );
+                }
+                let log_str = String::from_utf8_lossy(&log_buf);
+                let preview: String = log_str.trim().chars().take(500).collect();
+                clvk_loge!(
+                    "clvk: clBuildProgram failed (rc={}, opts='{}'): {}",
+                    rc,
+                    clean_opts,
+                    preview
+                );
+            } else {
+                clvk_loge!("clvk: clBuildProgram failed (rc={}, opts='{}')", rc, clean_opts);
+            }
+        }
+        rc
     }
 
     pub unsafe fn create_program_with_binary(
@@ -464,10 +518,23 @@ impl ClvkBackend {
         };
         if vk_prog.is_null() || err != CL_SUCCESS || bin_status != CL_SUCCESS {
             clvk_logd!(
-                "clvk: rejecting incompatible program binary (len={}, bin_status={}, err={}) -> caller should fall back to source",
+                "clvk: rejecting program binary (len={}, bin_status={}, err={})",
                 len,
                 bin_status,
                 err
+            );
+            return Err(CL_INVALID_BINARY);
+        }
+        // Validate by building immediately; clvk defers binary parsing until clBuildProgram.
+        let rc = unsafe { self.build_vk_program(vk_prog, "") };
+        if rc != CL_SUCCESS {
+            unsafe {
+                (self.release_program)(vk_prog);
+            }
+            clvk_logd!(
+                "clvk: binary failed build (len={}, rc={}), returning CL_INVALID_BINARY for source fallback",
+                len,
+                rc
             );
             return Err(CL_INVALID_BINARY);
         }
@@ -475,74 +542,53 @@ impl ClvkBackend {
     }
 
     pub unsafe fn ensure_program(&self, prog: &mut _cl_program) -> Result<*mut c_void, cl_int> {
-        if !prog.vk_program.is_null() {
+        if prog.vk_built && !prog.vk_program.is_null() {
             return Ok(prog.vk_program);
         }
-        if prog.source.is_empty() || prog.is_binary {
-            return Err(CL_INVALID_PROGRAM);
-        }
-
-        let mut err: cl_int = CL_SUCCESS;
-        let vk_prog = if prog.is_il {
-            let Some(create_il) = self.create_program_with_il else {
+        if prog.vk_program.is_null() {
+            if prog.source.is_empty() || prog.is_binary {
                 return Err(CL_INVALID_PROGRAM);
-            };
-            unsafe { create_il(self.ctx, prog.source.as_ptr().cast::<c_void>(), prog.source.len(), &mut err) }
-        } else {
-            let src_ptr = prog.source.as_ptr().cast::<c_char>();
-            let src_len = prog.source.len();
-            unsafe {
-                (self.create_program_with_source)(self.ctx, 1, &src_ptr, &src_len, &mut err)
             }
-        };
 
-        if vk_prog.is_null() || err != CL_SUCCESS {
-            clvk_logw!("clvk: create_program failed (is_il={}, err={})", prog.is_il, err);
-            return Err(if err != CL_SUCCESS { err } else { CL_INVALID_PROGRAM });
+            let mut err: cl_int = CL_SUCCESS;
+            let vk_prog = if prog.is_il {
+                let Some(create_il) = self.create_program_with_il else {
+                    return Err(CL_INVALID_PROGRAM);
+                };
+                unsafe {
+                    create_il(
+                        self.ctx,
+                        prog.source.as_ptr().cast::<c_void>(),
+                        prog.source.len(),
+                        &mut err,
+                    )
+                }
+            } else {
+                let src_ptr = prog.source.as_ptr().cast::<c_char>();
+                let src_len = prog.source.len();
+                unsafe {
+                    (self.create_program_with_source)(self.ctx, 1, &src_ptr, &src_len, &mut err)
+                }
+            };
+
+            if vk_prog.is_null() || err != CL_SUCCESS {
+                clvk_logw!("clvk: create_program failed (is_il={}, err={})", prog.is_il, err);
+                return Err(if err != CL_SUCCESS { err } else { CL_INVALID_PROGRAM });
+            }
+            prog.vk_program = vk_prog;
         }
 
-        let opts_c = CString::new(prog.build_options.as_str()).ok();
-        let opts_ptr = opts_c.as_ref().map_or(ptr::null(), |s| s.as_ptr());
-        let rc = unsafe {
-            (self.build_program)(vk_prog, 1, &self.device, opts_ptr, None, ptr::null_mut())
-        };
+        let rc = unsafe { self.build_vk_program(prog.vk_program, &prog.build_options) };
         if rc != CL_SUCCESS {
-            let mut log_len: usize = 0;
             unsafe {
-                (self.get_program_build_info)(
-                    vk_prog,
-                    self.device,
-                    CL_PROGRAM_BUILD_LOG,
-                    0,
-                    ptr::null_mut(),
-                    &mut log_len,
-                );
+                (self.release_program)(prog.vk_program);
             }
-            if log_len > 1 && log_len < 65536 {
-                let mut log_buf = vec![0u8; log_len];
-                unsafe {
-                    (self.get_program_build_info)(
-                        vk_prog,
-                        self.device,
-                        CL_PROGRAM_BUILD_LOG,
-                        log_len,
-                        log_buf.as_mut_ptr().cast::<c_void>(),
-                        ptr::null_mut(),
-                    );
-                }
-                let log_str = String::from_utf8_lossy(&log_buf);
-                clvk_loge!("clvk: clBuildProgram failed (rc={}): {}", rc, log_str.trim());
-            } else {
-                clvk_loge!("clvk: clBuildProgram failed (rc={})", rc);
-            }
-            unsafe {
-                (self.release_program)(vk_prog);
-            }
+            prog.vk_program = ptr::null_mut();
             return Err(rc);
         }
 
-        prog.vk_program = vk_prog;
-        Ok(vk_prog)
+        prog.vk_built = true;
+        Ok(prog.vk_program)
     }
 
     pub unsafe fn create_kernel_for(
