@@ -1659,6 +1659,45 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
             source.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr_bin, len) });
         }
     }
+    if let Some(vk) = clvk::backend() {
+        match unsafe { vk.create_program_with_binary(&source) } {
+            Ok(vk_prog) => {
+                if !binary_status.is_null() {
+                    unsafe {
+                        *binary_status = CL_SUCCESS;
+                    }
+                }
+                if !err.is_null() {
+                    unsafe {
+                        *err = CL_SUCCESS;
+                    }
+                }
+                return Box::into_raw(Box::new(_cl_program {
+                    refs: AtomicI32::new(1),
+                    source,
+                    is_il: false,
+                    is_binary: true,
+                    build_options: String::new(),
+                    vk_program: vk_prog,
+                }));
+            }
+            Err(e) => {
+                // Reject foreign (e.g. proprietary Adreno) precompiled binaries
+                // with CL_INVALID_BINARY so callers fall back to clCreateProgramWithSource.
+                if !binary_status.is_null() {
+                    unsafe {
+                        *binary_status = e;
+                    }
+                }
+                if !err.is_null() {
+                    unsafe {
+                        *err = e;
+                    }
+                }
+                return ptr::null_mut();
+            }
+        }
+    }
     if !binary_status.is_null() {
         // SAFETY: Caller provided a valid binary_status pointer.
         unsafe {

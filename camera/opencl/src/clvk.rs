@@ -46,6 +46,7 @@ macro_rules! clvk_loge {
 
 const RTLD_LAZY: c_int = 0x0001;
 const RTLD_LOCAL: c_int = 0x0000;
+const CL_INVALID_BINARY: cl_int = -42;
 const CL_MEM_READ_WRITE: cl_mem_flags = 1 << 0;
 const CL_MEM_READ_ONLY: cl_mem_flags = 1 << 2;
 const CL_PROGRAM_BUILD_LOG: cl_program_build_info = 0x1183;
@@ -88,6 +89,15 @@ type FnCreateProgramWithSource = unsafe extern "C" fn(
     cl_uint,
     *const *const c_char,
     *const usize,
+    *mut cl_int,
+) -> *mut c_void;
+type FnCreateProgramWithBinary = unsafe extern "C" fn(
+    *mut c_void,
+    cl_uint,
+    *const *mut c_void,
+    *const usize,
+    *const *const u8,
+    *mut cl_int,
     *mut cl_int,
 ) -> *mut c_void;
 type FnCreateProgramWithIL =
@@ -216,6 +226,7 @@ pub struct ClvkBackend {
 
     get_device_info: FnGetDeviceInfo,
     create_program_with_source: FnCreateProgramWithSource,
+    create_program_with_binary: Option<FnCreateProgramWithBinary>,
     create_program_with_il: Option<FnCreateProgramWithIL>,
     build_program: FnBuildProgram,
     get_program_build_info: FnGetProgramBuildInfo,
@@ -392,6 +403,7 @@ unsafe fn init_backend() -> Option<ClvkBackend> {
         dispatch_lock: Mutex::new(()),
         get_device_info: unsafe { load_sym(lib, b"clGetDeviceInfo\0") }?,
         create_program_with_source: unsafe { load_sym(lib, b"clCreateProgramWithSource\0") }?,
+        create_program_with_binary: unsafe { load_sym(lib, b"clCreateProgramWithBinary\0") },
         create_program_with_il: unsafe { load_sym(lib, b"clCreateProgramWithIL\0") },
         build_program: unsafe { load_sym(lib, b"clBuildProgram\0") }?,
         get_program_build_info: unsafe { load_sym(lib, b"clGetProgramBuildInfo\0") }?,
@@ -426,6 +438,40 @@ impl ClvkBackend {
         size_ret: *mut usize,
     ) -> cl_int {
         unsafe { (self.get_device_info)(self.device, param, value_size, value, size_ret) }
+    }
+
+    pub unsafe fn create_program_with_binary(
+        &self,
+        bin: &[u8],
+    ) -> Result<*mut c_void, cl_int> {
+        let Some(create_bin) = self.create_program_with_binary else {
+            return Err(CL_INVALID_BINARY);
+        };
+        let len = bin.len();
+        let ptr_bin = bin.as_ptr();
+        let mut bin_status: cl_int = CL_SUCCESS;
+        let mut err: cl_int = CL_SUCCESS;
+        let vk_prog = unsafe {
+            create_bin(
+                self.ctx,
+                1,
+                &self.device,
+                &len,
+                &ptr_bin,
+                &mut bin_status,
+                &mut err,
+            )
+        };
+        if vk_prog.is_null() || err != CL_SUCCESS || bin_status != CL_SUCCESS {
+            clvk_logd!(
+                "clvk: rejecting incompatible program binary (len={}, bin_status={}, err={}) -> caller should fall back to source",
+                len,
+                bin_status,
+                err
+            );
+            return Err(CL_INVALID_BINARY);
+        }
+        Ok(vk_prog)
     }
 
     pub unsafe fn ensure_program(&self, prog: &mut _cl_program) -> Result<*mut c_void, cl_int> {
