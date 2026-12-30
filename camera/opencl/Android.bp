@@ -13,3 +13,18 @@ rust_ffi_shared {
     prefer_rlib: true,
     shared_libs: ["liblog"],
 }
+
+cc_prebuilt_library_shared {
+    name: "libclvk",
+    vendor: true,
+    compile_multilib: "64",
+    arch: {
+        arm64: {
+            srcs: ["prebuilt/lib64/libclvk.so"],
+        },
+    },
+    strip: {
+        none: true,
+    },
+    check_elf_files: false,
+}
