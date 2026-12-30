@@ -15,8 +15,7 @@ rust_ffi_shared {
 }
 
 cc_prebuilt_library_shared {
-    name: "libclvk_prebuilt",
-    stem: "libclvk",
+    name: "libclvk_alioth",
     vendor: true,
     compile_multilib: "64",
     arch: {

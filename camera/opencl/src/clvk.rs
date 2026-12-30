@@ -310,7 +310,11 @@ pub fn backend() -> Option<&'static ClvkBackend> {
 }
 
 unsafe fn init_backend() -> Option<ClvkBackend> {
-    const PATHS: [&[u8]; 2] = [b"/vendor/lib64/libclvk.so\0", b"libclvk.so\0"];
+    const PATHS: [&[u8]; 3] = [
+        b"/vendor/lib64/libclvk_alioth.so\0",
+        b"/vendor/lib64/libclvk.so\0",
+        b"libclvk_alioth.so\0",
+    ];
     let mut lib = ptr::null_mut();
     for p in PATHS {
         lib = unsafe { dlopen(p.as_ptr().cast::<c_char>(), RTLD_LAZY | RTLD_LOCAL) };
