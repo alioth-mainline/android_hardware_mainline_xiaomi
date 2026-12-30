@@ -1701,27 +1701,24 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
             }
         }
     }
+    // Without clvk, reject precompiled GPU binaries with CL_INVALID_BINARY (-42)
+    // so CamX falls back to clCreateProgramWithSource for its built-in CPU kernels
+    // and proprietary GPU-only nodes (e.g. com.qti.node.ldc) cleanly trigger their
+    // built-in bypass path instead of writing uninitialized green YUV buffers.
+    const CL_INVALID_BINARY: cl_int = -42;
     if !binary_status.is_null() {
         // SAFETY: Caller provided a valid binary_status pointer.
         unsafe {
-            *binary_status = CL_SUCCESS;
+            *binary_status = CL_INVALID_BINARY;
         }
     }
     if !err.is_null() {
         // SAFETY: Caller provided a valid err pointer.
         unsafe {
-            *err = CL_SUCCESS;
+            *err = CL_INVALID_BINARY;
         }
     }
-    Box::into_raw(Box::new(_cl_program {
-        refs: AtomicI32::new(1),
-        source,
-        is_il: false,
-        is_binary: true,
-        build_options: String::new(),
-        vk_program: ptr::null_mut(),
-        vk_built: false,
-    }))
+    ptr::null_mut()
 }
 
 #[no_mangle]
