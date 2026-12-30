@@ -21,13 +21,15 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 
+mod clvk;
+
 // ---------------------------------------------------------------------------
 // Android liblog FFI
 // ---------------------------------------------------------------------------
 
-const ANDROID_LOG_DEBUG: c_int = 3;
-const ANDROID_LOG_WARN: c_int = 5;
-const ANDROID_LOG_ERROR: c_int = 6;
+pub(crate) const ANDROID_LOG_DEBUG: c_int = 3;
+pub(crate) const ANDROID_LOG_WARN: c_int = 5;
+pub(crate) const ANDROID_LOG_ERROR: c_int = 6;
 const LOG_TAG: &[u8] = b"ClCpu\0";
 
 extern "C" {
@@ -52,7 +54,7 @@ const PROT_WRITE: c_int = 2;
 const MAP_SHARED: c_int = 1;
 const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
-fn log_msg(prio: c_int, msg: &str) {
+pub(crate) fn log_msg(prio: c_int, msg: &str) {
     if let Ok(cmsg) = CString::new(msg) {
         // SAFETY: LOG_TAG is a static NUL-terminated string and cmsg is a valid CString.
         unsafe {
@@ -244,8 +246,10 @@ pub struct _cl_command_queue {
 
 pub struct _cl_sampler {
     refs: AtomicI32,
-    normalized: cl_bool,
-    addressing: cl_addressing_mode,
+    pub(crate) normalized: cl_bool,
+    pub(crate) addressing: cl_addressing_mode,
+    pub(crate) filter: cl_filter_mode,
+    pub(crate) vk_sampler: *mut c_void,
 }
 
 pub struct _cl_event {
@@ -254,32 +258,44 @@ pub struct _cl_event {
 
 pub struct _cl_mem {
     refs: AtomicI32,
-    image: bool,
-    base: *mut u8,
-    size: usize,
+    pub(crate) flags: cl_mem_flags,
+    pub(crate) image: bool,
+    pub(crate) base: *mut u8,
+    pub(crate) size: usize,
     extent: usize,
     mapping: *mut c_void,
     mapping_size: usize,
     owned: Vec<u8>,
     parent: *mut _cl_mem,
-    format: cl_image_format,
-    width: usize,
-    height: usize,
+    pub(crate) format: cl_image_format,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
     slice_height: usize,
-    row_pitch: usize,
+    pub(crate) row_pitch: usize,
     channels: usize,
     channel_bytes: usize,
+    pub(crate) vk_mem: *mut c_void,
 }
 
 pub struct _cl_program {
     refs: AtomicI32,
-    source: Vec<u8>,
+    pub(crate) source: Vec<u8>,
+    pub(crate) is_il: bool,
+    pub(crate) is_binary: bool,
+    pub(crate) build_options: String,
+    pub(crate) vk_program: *mut c_void,
+}
+
+pub struct KernelArg {
+    pub(crate) size: usize,
+    pub(crate) data: Option<Vec<u8>>,
 }
 
 pub struct _cl_kernel {
     refs: AtomicI32,
-    name: String,
-    args: BTreeMap<cl_uint, Vec<u8>>,
+    pub(crate) name: String,
+    pub(crate) args: BTreeMap<cl_uint, KernelArg>,
+    pub(crate) vk_kernel: *mut c_void,
 }
 
 static mut G_PLATFORM: _cl_platform_id = _cl_platform_id { _unused: 0 };
@@ -551,7 +567,7 @@ fn resolve_host_ptr(
 // ---------------------------------------------------------------------------
 
 fn arg_bytes(k: &_cl_kernel, idx: cl_uint) -> Option<&[u8]> {
-    k.args.get(&idx).map(|v| v.as_slice())
+    k.args.get(&idx).and_then(|a| a.data.as_deref())
 }
 
 fn arg_as<T: Copy + Default>(k: &_cl_kernel, idx: cl_uint) -> T {
@@ -1581,6 +1597,10 @@ pub unsafe extern "C" fn clCreateProgramWithSource(
     Box::into_raw(Box::new(_cl_program {
         refs: AtomicI32::new(1),
         source,
+        is_il: false,
+        is_binary: false,
+        build_options: String::new(),
+        vk_program: ptr::null_mut(),
     }))
 }
 
@@ -1618,6 +1638,10 @@ pub unsafe extern "C" fn clCreateProgramWithBinary(
     Box::into_raw(Box::new(_cl_program {
         refs: AtomicI32::new(1),
         source,
+        is_il: false,
+        is_binary: true,
+        build_options: String::new(),
+        vk_program: ptr::null_mut(),
     }))
 }
 
@@ -1642,18 +1666,28 @@ pub unsafe extern "C" fn clCreateProgramWithIL(
     Box::into_raw(Box::new(_cl_program {
         refs: AtomicI32::new(1),
         source,
+        is_il: true,
+        is_binary: false,
+        build_options: String::new(),
+        vk_program: ptr::null_mut(),
     }))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn clBuildProgram(
-    _program: *mut _cl_program,
+    program: *mut _cl_program,
     _num_devices: cl_uint,
     _device_list: *const *mut _cl_device_id,
-    _options: *const c_char,
+    options: *const c_char,
     _pfn_notify: Option<unsafe extern "C" fn(*mut _cl_program, *mut c_void)>,
     _user_data: *mut c_void,
 ) -> cl_int {
+    if !program.is_null() && !options.is_null() {
+        // SAFETY: Caller provided valid program handle and NUL-terminated options string.
+        unsafe {
+            (*program).build_options = CStr::from_ptr(options).to_string_lossy().into_owned();
+        }
+    }
     CL_SUCCESS
 }
 
@@ -1739,8 +1773,13 @@ pub unsafe extern "C" fn clReleaseProgram(p: *mut _cl_program) -> cl_int {
     // SAFETY: p was allocated by Box::into_raw.
     if unsafe { (*p).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
         // SAFETY: Last reference dropped; reclaim Box.
-        unsafe {
-            drop(Box::from_raw(p));
+        let prog = unsafe { Box::from_raw(p) };
+        if !prog.vk_program.is_null() {
+            if let Some(vk) = clvk::backend() {
+                unsafe {
+                    vk.release_program_handle(prog.vk_program);
+                }
+            }
         }
     }
     CL_SUCCESS
@@ -1748,7 +1787,7 @@ pub unsafe extern "C" fn clReleaseProgram(p: *mut _cl_program) -> cl_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn clCreateKernel(
-    _program: *mut _cl_program,
+    program: *mut _cl_program,
     name: *const c_char,
     err: *mut cl_int,
 ) -> *mut _cl_kernel {
@@ -1760,6 +1799,15 @@ pub unsafe extern "C" fn clCreateKernel(
             .to_string_lossy()
             .into_owned()
     };
+    let mut vk_kernel = ptr::null_mut();
+    if !program.is_null() && !kname.is_empty() && !clvk::is_builtin_cpu_kernel(&kname) {
+        if let Some(vk) = clvk::backend() {
+            // SAFETY: program is live for the duration of clCreateKernel.
+            if let Ok(vk_k) = unsafe { vk.create_kernel_for(&mut *program, &kname) } {
+                vk_kernel = vk_k;
+            }
+        }
+    }
     if !err.is_null() {
         // SAFETY: Caller provided a valid err pointer.
         unsafe {
@@ -1770,6 +1818,7 @@ pub unsafe extern "C" fn clCreateKernel(
         refs: AtomicI32::new(1),
         name: kname,
         args: BTreeMap::new(),
+        vk_kernel,
     }))
 }
 
@@ -1781,8 +1830,13 @@ pub unsafe extern "C" fn clReleaseKernel(k: *mut _cl_kernel) -> cl_int {
     // SAFETY: k was allocated by Box::into_raw in clCreateKernel.
     if unsafe { (*k).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
         // SAFETY: Last reference dropped; reclaim Box.
-        unsafe {
-            drop(Box::from_raw(k));
+        let kern = unsafe { Box::from_raw(k) };
+        if !kern.vk_kernel.is_null() {
+            if let Some(vk) = clvk::backend() {
+                unsafe {
+                    vk.release_kernel_handle(kern.vk_kernel);
+                }
+            }
         }
     }
     CL_SUCCESS
@@ -1798,15 +1852,17 @@ pub unsafe extern "C" fn clSetKernelArg(
     if k.is_null() {
         return CL_INVALID_KERNEL;
     }
-    let bytes = if !value.is_null() && size > 0 {
+    let data = if !value.is_null() && size > 0 {
         // SAFETY: Caller guarantees `value` points to `size` readable bytes.
-        unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) }.to_vec()
+        Some(unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) }.to_vec())
+    } else if !value.is_null() {
+        Some(Vec::new())
     } else {
-        vec![0u8; size]
+        None
     };
     // SAFETY: k is a valid non-null kernel handle owned by the caller.
     unsafe {
-        (*k).args.insert(index, bytes);
+        (*k).args.insert(index, KernelArg { size, data });
     }
     CL_SUCCESS
 }
@@ -1880,6 +1936,7 @@ pub unsafe extern "C" fn clCreateBuffer(
 ) -> *mut _cl_mem {
     let mut m = Box::new(_cl_mem {
         refs: AtomicI32::new(1),
+        flags,
         image: false,
         base: ptr::null_mut(),
         size,
@@ -1895,6 +1952,7 @@ pub unsafe extern "C" fn clCreateBuffer(
         row_pitch: 0,
         channels: 1,
         channel_bytes: 1,
+        vk_mem: ptr::null_mut(),
     });
     m.base = resolve_host_ptr(flags, host_ptr, size, &mut m);
     if m.extent > m.size {
@@ -1916,7 +1974,9 @@ pub unsafe extern "C" fn clCreateBuffer(
             *err = CL_SUCCESS;
         }
     }
-    Box::into_raw(m)
+    let raw = Box::into_raw(m);
+    clvk::register_mem(raw);
+    raw
 }
 
 #[no_mangle]
@@ -1964,6 +2024,7 @@ pub unsafe extern "C" fn clCreateImage(
 
     let mut m = Box::new(_cl_mem {
         refs: AtomicI32::new(1),
+        flags,
         image: true,
         base: ptr::null_mut(),
         size: 0,
@@ -1979,6 +2040,7 @@ pub unsafe extern "C" fn clCreateImage(
         row_pitch,
         channels,
         channel_bytes,
+        vk_mem: ptr::null_mut(),
     });
 
     if !d.mem_object.is_null() {
@@ -2022,10 +2084,17 @@ pub unsafe extern "C" fn clCreateImage(
         if m.base.is_null() {
             m.owned.resize(total, 0);
             m.base = m.owned.as_mut_ptr();
+            if !host_ptr.is_null() && (flags & CL_MEM_COPY_HOST_PTR) != 0 && total > 0 {
+                // SAFETY: CL_MEM_COPY_HOST_PTR guarantees host_ptr has `total` readable bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(host_ptr.cast::<u8>(), m.base, total);
+                }
+            }
         }
     }
 
     let raw = Box::into_raw(m);
+    clvk::register_mem(raw);
     if !err.is_null() {
         // SAFETY: Caller provided a valid err pointer.
         unsafe {
@@ -2069,8 +2138,16 @@ pub unsafe extern "C" fn clReleaseMemObject(m: *mut _cl_mem) -> cl_int {
     }
     // SAFETY: m was allocated by Box::into_raw in clCreateBuffer / clCreateImage.
     if unsafe { (*m).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
+        clvk::unregister_mem(m);
         // SAFETY: Last reference dropped; unmap any dma-buf, release parent, and free Box.
         let mem = unsafe { Box::from_raw(m) };
+        if !mem.vk_mem.is_null() {
+            if let Some(vk) = clvk::backend() {
+                unsafe {
+                    vk.release_mem_handle(mem.vk_mem);
+                }
+            }
+        }
         if !mem.mapping.is_null() {
             // SAFETY: mapping was returned by mmap with mapping_size.
             unsafe {
@@ -2092,7 +2169,7 @@ pub unsafe extern "C" fn clCreateSampler(
     _ctx: *mut _cl_context,
     normalized: cl_bool,
     addressing: cl_addressing_mode,
-    _filter: cl_filter_mode,
+    filter: cl_filter_mode,
     err: *mut cl_int,
 ) -> *mut _cl_sampler {
     if !err.is_null() {
@@ -2101,11 +2178,15 @@ pub unsafe extern "C" fn clCreateSampler(
             *err = CL_SUCCESS;
         }
     }
-    Box::into_raw(Box::new(_cl_sampler {
+    let raw = Box::into_raw(Box::new(_cl_sampler {
         refs: AtomicI32::new(1),
         normalized,
         addressing,
-    }))
+        filter,
+        vk_sampler: ptr::null_mut(),
+    }));
+    clvk::register_sampler(raw);
+    raw
 }
 
 #[no_mangle]
@@ -2115,9 +2196,15 @@ pub unsafe extern "C" fn clReleaseSampler(s: *mut _cl_sampler) -> cl_int {
     }
     // SAFETY: s was allocated by Box::into_raw in clCreateSampler.
     if unsafe { (*s).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
+        clvk::unregister_sampler(s);
         // SAFETY: Last reference dropped; reclaim Box.
-        unsafe {
-            drop(Box::from_raw(s));
+        let samp = unsafe { Box::from_raw(s) };
+        if !samp.vk_sampler.is_null() {
+            if let Some(vk) = clvk::backend() {
+                unsafe {
+                    vk.release_sampler_handle(samp.vk_sampler);
+                }
+            }
         }
     }
     CL_SUCCESS
@@ -2140,9 +2227,9 @@ pub unsafe extern "C" fn clEnqueueNDRangeKernel(
     _q: *mut _cl_command_queue,
     k: *mut _cl_kernel,
     dims: cl_uint,
-    _global_offset: *const usize,
+    global_offset: *const usize,
     global: *const usize,
-    _local: *const usize,
+    local: *const usize,
     _num_wait: cl_uint,
     _wait_list: *const *mut _cl_event,
     event: *mut *mut _cl_event,
@@ -2154,12 +2241,21 @@ pub unsafe extern "C" fn clEnqueueNDRangeKernel(
         return CL_INVALID_VALUE;
     }
     // SAFETY: Caller guarantees global has `dims >= 1` entries and k is live.
-    let (gw, gh, kern) = unsafe {
-        let gw = *global;
-        let gh = if dims > 1 { *global.add(1) } else { 1 };
-        (gw, gh, &*k)
+    let kern = unsafe { &*k };
+    let ret = if !kern.vk_kernel.is_null() {
+        if let Some(vk) = clvk::backend() {
+            unsafe { vk.dispatch_kernel(kern, dims, global_offset, global, local) }
+        } else {
+            CL_INVALID_KERNEL
+        }
+    } else {
+        let (gw, gh) = unsafe {
+            let gw = *global;
+            let gh = if dims > 1 { *global.add(1) } else { 1 };
+            (gw, gh)
+        };
+        run_kernel(kern, gw, gh)
     };
-    let ret = run_kernel(kern, gw, gh);
     set_event(event);
     ret
 }
@@ -2558,13 +2654,30 @@ pub unsafe extern "C" fn clGetDeviceImageInfoQCOM(
 
 #[no_mangle]
 pub unsafe extern "C" fn clGetKernelWorkGroupInfo(
-    _kernel: *mut _cl_kernel,
+    kernel: *mut _cl_kernel,
     _device: *mut _cl_device_id,
     param_name: cl_uint,
     param_value_size: usize,
     param_value: *mut c_void,
     param_value_size_ret: *mut usize,
 ) -> cl_int {
+    if !kernel.is_null() {
+        // SAFETY: kernel is non-null and live.
+        let vk_k = unsafe { (*kernel).vk_kernel };
+        if !vk_k.is_null() {
+            if let Some(vk) = clvk::backend() {
+                return unsafe {
+                    vk.get_kernel_work_group_info(
+                        vk_k,
+                        param_name,
+                        param_value_size,
+                        param_value,
+                        param_value_size_ret,
+                    )
+                };
+            }
+        }
+    }
     let val: usize = match param_name {
         0x11B0 => 256, // CL_KERNEL_WORK_GROUP_SIZE
         0x11B3 => 32,  // CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE
@@ -2594,21 +2707,69 @@ pub unsafe extern "C" fn clGetKernelWorkGroupInfo(
     CL_SUCCESS
 }
 
+#[repr(C)]
+struct cl_buffer_region {
+    origin: usize,
+    size: usize,
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn clCreateSubBuffer(
-    _buffer: *mut _cl_mem,
-    _flags: cl_mem_flags,
-    _buffer_create_type: cl_uint,
-    _buffer_create_info: *const c_void,
+    buffer: *mut _cl_mem,
+    flags: cl_mem_flags,
+    buffer_create_type: cl_uint,
+    buffer_create_info: *const c_void,
     errcode_ret: *mut cl_int,
 ) -> *mut _cl_mem {
+    const CL_BUFFER_CREATE_TYPE_REGION: cl_uint = 0x1220;
+    if buffer.is_null() || buffer_create_type != CL_BUFFER_CREATE_TYPE_REGION || buffer_create_info.is_null() {
+        if !errcode_ret.is_null() {
+            // SAFETY: Caller provided a valid errcode_ret pointer.
+            unsafe {
+                *errcode_ret = CL_INVALID_VALUE;
+            }
+        }
+        return ptr::null_mut();
+    }
+    // SAFETY: Caller provided a live parent buffer and cl_buffer_region.
+    let (parent, region) = unsafe { (&*buffer, &*buffer_create_info.cast::<cl_buffer_region>()) };
+    if parent.base.is_null() || region.origin.saturating_add(region.size) > parent.size {
+        if !errcode_ret.is_null() {
+            unsafe {
+                *errcode_ret = CL_INVALID_VALUE;
+            }
+        }
+        return ptr::null_mut();
+    }
+    parent.refs.fetch_add(1, Ordering::Relaxed);
+    let raw = Box::into_raw(Box::new(_cl_mem {
+        refs: AtomicI32::new(1),
+        flags: if flags != 0 { flags } else { parent.flags },
+        image: false,
+        // SAFETY: Checked origin + size <= parent.size above.
+        base: unsafe { parent.base.add(region.origin) },
+        size: region.size,
+        extent: 0,
+        mapping: ptr::null_mut(),
+        mapping_size: 0,
+        owned: Vec::new(),
+        parent: buffer,
+        format: cl_image_format::default(),
+        width: 0,
+        height: 0,
+        slice_height: 0,
+        row_pitch: 0,
+        channels: 1,
+        channel_bytes: 1,
+        vk_mem: ptr::null_mut(),
+    }));
+    clvk::register_mem(raw);
     if !errcode_ret.is_null() {
-        // SAFETY: Caller provided a valid errcode_ret pointer.
         unsafe {
-            *errcode_ret = CL_INVALID_VALUE;
+            *errcode_ret = CL_SUCCESS;
         }
     }
-    ptr::null_mut()
+    raw
 }
 
 #[no_mangle]
