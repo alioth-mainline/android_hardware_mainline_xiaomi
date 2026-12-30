@@ -1414,14 +1414,19 @@ pub unsafe extern "C" fn clGetDeviceInfo(
 ) -> cl_int {
     match param {
         CL_DEVICE_TYPE => return_val(CL_DEVICE_TYPE_GPU, value_size, value, size_ret),
-        CL_DEVICE_NAME => return_info(b"QUALCOMM Adreno(TM) 730\0", value_size, value, size_ret),
+        CL_DEVICE_NAME => return_info(b"QUALCOMM Adreno(TM) 650\0", value_size, value, size_ret),
         CL_DEVICE_VENDOR => return_info(b"QUALCOMM\0", value_size, value, size_ret),
         CL_DEVICE_VERSION => {
-            return_info(b"OpenCL 2.0 Adreno(TM) 730\0", value_size, value, size_ret)
+            return_info(b"OpenCL 2.0 Adreno(TM) 650\0", value_size, value, size_ret)
         }
-        CL_DRIVER_VERSION => return_info(b"OpenCL 2.0 CPU\0", value_size, value, size_ret),
+        CL_DRIVER_VERSION => return_info(
+            b"OpenCL 2.0 QUALCOMM build: commit #0000000 Changeid #I0000000000000000000000000000000000000000 Date: 01/01/21 Fri Local Branch:  Remote Branch:  Compiler E031.38.08.16\0",
+            value_size,
+            value,
+            size_ret,
+        ),
         CL_DEVICE_OPENCL_C_VERSION => return_info(
-            b"OpenCL C 2.0 Adreno(TM) 730\0",
+            b"OpenCL C 2.0 Adreno(TM) 650\0",
             value_size,
             value,
             size_ret,
