@@ -1445,6 +1445,30 @@ pub unsafe extern "C" fn clGetDeviceInfo(
         CL_DEVICE_IMAGE2D_MAX_WIDTH | CL_DEVICE_IMAGE2D_MAX_HEIGHT => {
             return_val(16384usize, value_size, value, size_ret)
         }
+        0x1003 => return_val(3u32, value_size, value, size_ret), // CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS
+        0x1005 => return_val([1024usize, 1024usize, 1024usize], value_size, value, size_ret), // CL_DEVICE_MAX_WORK_ITEM_SIZES
+        0x100C => return_val(587u32, value_size, value, size_ret), // CL_DEVICE_MAX_CLOCK_FREQUENCY (MHz)
+        0x100D => return_val(64u32, value_size, value, size_ret), // CL_DEVICE_ADDRESS_BITS
+        0x100E => return_val(128u32, value_size, value, size_ret), // CL_DEVICE_MAX_READ_IMAGE_ARGS
+        0x100F => return_val(64u32, value_size, value, size_ret), // CL_DEVICE_MAX_WRITE_IMAGE_ARGS
+        0x1013..=0x1015 => return_val(2048usize, value_size, value, size_ret), // CL_DEVICE_IMAGE3D_MAX_WIDTH/HEIGHT/DEPTH
+        0x1017 => return_val(1024usize, value_size, value, size_ret), // CL_DEVICE_MAX_PARAMETER_SIZE
+        0x1018 => return_val(16u32, value_size, value, size_ret), // CL_DEVICE_MAX_SAMPLERS
+        0x1019 => return_val(4096u32, value_size, value, size_ret), // CL_DEVICE_MEM_BASE_ADDR_ALIGN (bits)
+        0x101A => return_val(128u32, value_size, value, size_ret), // CL_DEVICE_MIN_DATA_TYPE_ALIGN_SIZE
+        0x101B | 0x1033 => return_val(0x3Fu64, value_size, value, size_ret), // CL_DEVICE_SINGLE/HALF_FP_CONFIG
+        0x101D => return_val(64u32, value_size, value, size_ret), // CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE
+        0x101E => return_val(131072u64, value_size, value, size_ret), // CL_DEVICE_GLOBAL_MEM_CACHE_SIZE
+        0x1020 => return_val(65536u64, value_size, value, size_ret), // CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE
+        0x1021 => return_val(8u32, value_size, value, size_ret), // CL_DEVICE_MAX_CONSTANT_ARGS
+        0x1022 => return_val(1u32, value_size, value, size_ret), // CL_DEVICE_LOCAL_MEM_TYPE (CL_LOCAL)
+        0x1023 => return_val(32768u64, value_size, value, size_ret), // CL_DEVICE_LOCAL_MEM_SIZE
+        0x102A => return_val(0x3u64, value_size, value, size_ret), // CL_DEVICE_QUEUE_PROPERTIES
+        0x102E => return_info(b"FULL_PROFILE\0", value_size, value, size_ret), // CL_DEVICE_PROFILE
+        0x1031 => return_val(ptr::addr_of_mut!(G_PLATFORM), value_size, value, size_ret), // CL_DEVICE_PLATFORM
+        0x103E => return_val(CL_TRUE, value_size, value, size_ret), // CL_DEVICE_LINKER_AVAILABLE
+        0x1040 => return_val(134217728usize, value_size, value, size_ret), // CL_DEVICE_IMAGE_MAX_BUFFER_SIZE
+        0x1041 => return_val(2048usize, value_size, value, size_ret), // CL_DEVICE_IMAGE_MAX_ARRAY_SIZE
         CL_DEVICE_MAX_WORK_GROUP_SIZE => return_val(1024usize, value_size, value, size_ret),
         CL_DEVICE_MAX_COMPUTE_UNITS => return_val(8u32, value_size, value, size_ret),
         CL_DEVICE_GLOBAL_MEM_SIZE | CL_DEVICE_MAX_MEM_ALLOC_SIZE => {
@@ -1471,6 +1495,13 @@ pub unsafe extern "C" fn clGetDeviceInfo(
             size_ret,
         ),
         _ => {
+            if let Some(vk) = clvk::backend() {
+                // SAFETY: Forwarding unknown OpenCL device query to clvk.
+                let rc = unsafe { vk.get_device_info(param, value_size, value, size_ret) };
+                if rc == CL_SUCCESS {
+                    return CL_SUCCESS;
+                }
+            }
             if !value.is_null() {
                 // SAFETY: Caller guarantees `value` is writable for `value_size` bytes.
                 unsafe {

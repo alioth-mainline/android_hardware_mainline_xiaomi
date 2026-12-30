@@ -18,15 +18,17 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::{
     cl_addressing_mode, cl_bool, cl_command_queue_properties, cl_context_properties,
-    cl_device_type, cl_filter_mode, cl_image_desc, cl_image_format, cl_int, cl_mem_flags,
-    cl_program_build_info, cl_uint, _cl_kernel, _cl_mem, _cl_program, _cl_sampler,
-    ANDROID_LOG_DEBUG, ANDROID_LOG_ERROR, ANDROID_LOG_WARN, CL_INVALID_KERNEL, CL_INVALID_PROGRAM,
-    CL_INVALID_VALUE, CL_MEM_OBJECT_IMAGE2D, CL_SUCCESS, CL_TRUE,
+    cl_device_info, cl_device_type, cl_filter_mode, cl_image_desc, cl_image_format, cl_int,
+    cl_mem_flags, cl_program_build_info, cl_uint, _cl_kernel, _cl_mem, _cl_program, _cl_sampler,
+    ANDROID_LOG_ERROR, ANDROID_LOG_WARN, CL_INVALID_KERNEL, CL_INVALID_PROGRAM, CL_INVALID_VALUE,
+    CL_MEM_OBJECT_IMAGE2D, CL_SUCCESS, CL_TRUE,
 };
+
+const ANDROID_LOG_INFO: c_int = 4;
 
 macro_rules! clvk_logd {
     ($($arg:tt)*) => {
-        crate::log_msg(ANDROID_LOG_DEBUG, &format!($($arg)*))
+        crate::log_msg(ANDROID_LOG_INFO, &format!($($arg)*))
     };
 }
 
@@ -60,6 +62,13 @@ type FnGetPlatformIDs =
     unsafe extern "C" fn(cl_uint, *mut *mut c_void, *mut cl_uint) -> cl_int;
 type FnGetDeviceIDs =
     unsafe extern "C" fn(*mut c_void, cl_device_type, cl_uint, *mut *mut c_void, *mut cl_uint) -> cl_int;
+type FnGetDeviceInfo = unsafe extern "C" fn(
+    *mut c_void,
+    cl_device_info,
+    usize,
+    *mut c_void,
+    *mut usize,
+) -> cl_int;
 type FnCreateContext = unsafe extern "C" fn(
     *const cl_context_properties,
     cl_uint,
@@ -205,6 +214,7 @@ pub struct ClvkBackend {
     queue: *mut c_void,
     dispatch_lock: Mutex<()>,
 
+    get_device_info: FnGetDeviceInfo,
     create_program_with_source: FnCreateProgramWithSource,
     create_program_with_il: Option<FnCreateProgramWithIL>,
     build_program: FnBuildProgram,
@@ -380,6 +390,7 @@ unsafe fn init_backend() -> Option<ClvkBackend> {
         ctx,
         queue,
         dispatch_lock: Mutex::new(()),
+        get_device_info: unsafe { load_sym(lib, b"clGetDeviceInfo\0") }?,
         create_program_with_source: unsafe { load_sym(lib, b"clCreateProgramWithSource\0") }?,
         create_program_with_il: unsafe { load_sym(lib, b"clCreateProgramWithIL\0") },
         build_program: unsafe { load_sym(lib, b"clBuildProgram\0") }?,
@@ -407,6 +418,16 @@ unsafe fn init_backend() -> Option<ClvkBackend> {
 }
 
 impl ClvkBackend {
+    pub unsafe fn get_device_info(
+        &self,
+        param: cl_device_info,
+        value_size: usize,
+        value: *mut c_void,
+        size_ret: *mut usize,
+    ) -> cl_int {
+        unsafe { (self.get_device_info)(self.device, param, value_size, value, size_ret) }
+    }
+
     pub unsafe fn ensure_program(&self, prog: &mut _cl_program) -> Result<*mut c_void, cl_int> {
         if !prog.vk_program.is_null() {
             return Ok(prog.vk_program);
