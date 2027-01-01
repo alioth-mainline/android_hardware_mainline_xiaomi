@@ -526,7 +526,14 @@ bool FpcTeeDevice::exchange(uint32_t group, uint32_t sub, const void* inPayload,
 
 bool FpcTeeDevice::sensorInit() {
     int32_t st = -1;
-    return exchange(FPC_TEE_GROUP_SENSOR, 0, nullptr, 0, nullptr, 0, &st) && st == 0;
+    if (!exchange(FPC_TEE_GROUP_SENSOR, 0, nullptr, 0, nullptr, 0, &st)) {
+        return false;
+    }
+    if (st != 0) {
+        ALOGE("sensorInit TA returned st=%d (0x%x)", st, st);
+        return false;
+    }
+    return true;
 }
 
 bool FpcTeeDevice::sensorRelease() {

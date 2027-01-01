@@ -156,11 +156,26 @@ int64_t Session::computeAuthenticatorId() const {
 
 bool Session::prepareSensor() {
     if (!mDevice->openDevice()) return false;
-    if (!mDevice->power(true)) return false;
-    if (!mDevice->reset()) return false;
-    if (!mDevice->sensorInit()) {
-        ALOGE("sensorInit failed");
+
+    bool inited = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!mDevice->power(true)) return false;
+        if (!mDevice->reset()) {
+            mDevice->power(false);
+            return false;
+        }
+        if (mDevice->sensorInit()) {
+            inited = true;
+            break;
+        }
+        ALOGW("sensorInit failed (attempt %d), releasing TA sensor and retrying", attempt + 1);
+        mDevice->sensorRelease();
         mDevice->power(false);
+        ::usleep(30000);
+    }
+
+    if (!inited) {
+        ALOGE("sensorInit failed after retries");
         return false;
     }
     if (!mDevice->bioInit()) {
